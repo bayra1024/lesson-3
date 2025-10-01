@@ -1,0 +1,44 @@
+# Fat image: big but simple; includes full toolchain and torchvision
+# CPU-only PyTorch to avoid CUDA & Triton bloat
+FROM python:3.10
+
+
+WORKDIR /app
+
+
+# System updates (typical for fat image)
+RUN apt-get update && apt-get install -y --no-install-recommends \
+git curl ca-certificates \
+&& rm -rf /var/lib/apt/lists/*
+
+
+# Python deps (CPU-only wheels) — важливо: спочатку ставимо numpy<2
+ENV PIP_DISABLE_PIP_VERSION_CHECK=1 PYTHONDONTWRITEBYTECODE=1 PYTHONUNBUFFERED=1
+RUN pip install --no-cache-dir --upgrade pip \
+&& pip install --no-cache-dir "numpy<2" \
+&& pip install --no-cache-dir \
+torch==2.2.2+cpu torchvision==0.17.2+cpu \
+-f https://download.pytorch.org/whl/torch_stable.html \
+pillow
+
+
+# Export TorchScript model at build time
+COPY export_model.py /app/
+RUN python export_model.py
+
+
+# Fetch ImageNet labels
+RUN curl -fsSL https://raw.githubusercontent.com/pytorch/hub/master/imagenet_classes.txt -o imagenet_classes.txt
+
+
+# Inference script
+COPY inference.py /app/
+
+
+ENV MODEL_PATH=/app/model_mobilenet_v2.ts.pt \
+LABELS_PATH=/app/imagenet_classes.txt
+
+
+# Default command (can be overridden)
+ENTRYPOINT ["python", "inference.py"]
+# USAGE (override at run): docker run --rm ml-fat /data/cat.jpg

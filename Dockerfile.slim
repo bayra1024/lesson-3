@@ -1,0 +1,57 @@
+# Slim multi-stage build: minimal runtime, no apt in final stage
+
+
+########## Stage 1: Builder (has torchvision to export the model) ##########
+FROM python:3.10-slim AS builder
+WORKDIR /app
+ENV PIP_DISABLE_PIP_VERSION_CHECK=1 PYTHONDONTWRITEBYTECODE=1 PYTHONUNBUFFERED=1
+
+
+# Install only what we need to export the model (CPU-only wheels) — спочатку numpy<2
+RUN pip install --no-cache-dir --upgrade pip \
+&& pip install --no-cache-dir "numpy<2" \
+&& pip install --no-cache-dir \
+torch==2.2.2+cpu torchvision==0.17.2+cpu \
+-f https://download.pytorch.org/whl/torch_stable.html \
+pillow
+
+
+COPY export_model.py /app/
+RUN python export_model.py
+
+
+# Fetch ImageNet labels in builder stage too
+RUN python - <<'PY'
+import urllib.request
+url = 'https://raw.githubusercontent.com/pytorch/hub/master/imagenet_classes.txt'
+urllib.request.urlretrieve(url, 'imagenet_classes.txt')
+print('labels downloaded')
+PY
+
+
+########## Stage 2: Runtime (no apt; only torch + pillow + numpy<2, CPU-only) ##########
+FROM python:3.10-slim AS runtime
+WORKDIR /app
+ENV PIP_DISABLE_PIP_VERSION_CHECK=1 PYTHONDONTWRITEBYTECODE=1 PYTHONUNBUFFERED=1
+
+
+# Only runtime deps; no torchvision here. Важливо: numpy<2 до torch
+RUN pip install --no-cache-dir --upgrade pip \
+&& pip install --no-cache-dir "numpy<2" \
+&& pip install --no-cache-dir \
+torch==2.2.2+cpu \
+-f https://download.pytorch.org/whl/torch_stable.html \
+pillow
+
+
+# Copy only what is required to run inference
+COPY --from=builder /app/model_mobilenet_v2.ts.pt /app/model_mobilenet_v2.ts.pt
+COPY --from=builder /app/imagenet_classes.txt /app/imagenet_classes.txt
+COPY inference.py /app/inference.py
+
+
+ENV MODEL_PATH=/app/model_mobilenet_v2.ts.pt \
+LABELS_PATH=/app/imagenet_classes.txt
+
+
+ENTRYPOINT ["python", "inference.py"]
